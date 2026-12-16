@@ -1,0 +1,57 @@
+plugins {
+    id 'com.android.application'
+}
+
+dependencies {
+    // Propagate API 28 requirements to callers at lint time only.
+    compileOnly 'androidx.annotation:annotation:1.11.0'
+}
+
+android {
+    namespace 'io.github.subtonetv'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.subtonetv'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName "1.0.0"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+// Execute the same signal generator and filter policy used by the APK on a host JVM.
+def compiledChecks = layout.buildDirectory.dir("audioChecks")
+def compileChecks = tasks.register('compileAudioChecks', JavaCompile) {
+    source 'src/main/java/io/github/subtonetv/audio/BassCurve.java',
+            'src/main/java/io/github/subtonetv/BassCheck.java',
+            rootProject.file('tests')
+    classpath = files(android.bootClasspath)
+    destinationDirectory = compiledChecks
+    options.release = 8
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:all', '-Werror']
+}
+def checks = ['audio.BassCurveTest', 'BassCheckTest'].collect { test ->
+    tasks.register(test.tokenize('.').last(), JavaExec) {
+        dependsOn compileChecks
+        classpath = files(compiledChecks)
+        mainClass = "io.github.subtonetv.${test}"
+    }
+}
+tasks.register('verifyAudio') {
+    group = 'verification'
+    dependsOn checks
+}
+tasks.named('check') { dependsOn 'verifyAudio' }

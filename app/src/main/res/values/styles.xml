@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Subtone TV</string>
+    <string name="guide_page">←\u2003%1$d / %2$d\u2003→\u2003\u2003\u2003OK\u2002Закрыть</string>
+    <color name="icon_background">#0C1527</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:colorAccent">#65EADC</item>
+        <item name="android:windowBackground">#080E19</item>
+        <item name="android:navigationBarColor">#080E19</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
