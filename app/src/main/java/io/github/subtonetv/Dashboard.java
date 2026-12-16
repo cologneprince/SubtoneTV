@@ -100,11 +100,11 @@ final class Dashboard extends ViewGroup {
         } else if (state.active && "Equalizer".equals(state.mode)) {
             String delta = String.format(Locale.forLanguageTag("ru"), "%.1f", state.effectiveGainDb);
             title = "Системный эквалайзер   ·   +" + delta + " дБ";
-            text = "Телевизор не поддерживает динамическую обработку. Доступно до +3 дБ. Прошивка может ограничить громкость.";
+            text = "Уровень зависит от доступных полос телевизора. Если звук искажается, уменьшите усиление.";
         } else if (state.active) {
-            title = "Динамический бас";
-            text = players ? "Подключено сеансов — " + state.sessions + ". На громких нотах прибавка баса автоматически уменьшается."
-                    : "На громких нотах прибавка баса уменьшается. Лимитер сдерживает оставшиеся пики.";
+            title = "Фиксированное усиление";
+            text = (players ? "Подключено сеансов — " + state.sessions + ". " : "Усиление одинаково в тихих и громких сценах. ")
+                    + "Если слышны искажения, уменьшите усиление.";
         } else if (players) {
             title = "Совместимые плееры";
             text = state.running ? state.detail + " Плеер должен открыть новый аудиосеанс."

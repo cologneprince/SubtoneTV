@@ -46,7 +46,7 @@ public final class BassEngine implements AutoCloseable {
         try {
             if (Build.VERSION.SDK_INT >= 28 && !(driver instanceof GraphicEq)) {
                 try {
-                    if (driver == null) driver = new Dynamics(sessionId);
+                    if (driver == null) driver = new StaticEq(sessionId);
                     return driver.apply(target);
                 } catch (BusyException busy) {
                     throw busy;
@@ -167,80 +167,57 @@ public final class BassEngine implements AutoCloseable {
     }
 
     @RequiresApi(28)
-    private static final class Dynamics extends Driver<DynamicsProcessing> {
-        private static final float LIMIT_DB = -3f;
-        private static final float LIMIT_RATIO = 20f;
-        private static final float LIMIT_ATTACK_MS = 1f, LIMIT_RELEASE_MS = 70f;
-        private static final float BASS_ATTACK_MS = 4f, BASS_RELEASE_MS = 100f;
-        private static final float GATE_DB = -90f;
-
-        Dynamics(int session) {
+    private static final class StaticEq extends Driver<DynamicsProcessing> {
+        StaticEq(int session) {
             super(new DynamicsProcessing(PRIORITY, session, configuration()));
         }
 
-        private static DynamicsProcessing.MbcBand band(BassCurve curve, int index) {
-            // The boost is applied after the band detector. No pre-gain, no
-            // expansion and no gating. Bands outside the bass region pass unchanged.
-            return new DynamicsProcessing.MbcBand(true, BassCurve.edge(index),
-                    BASS_ATTACK_MS, BASS_RELEASE_MS, curve.ratio(index), BassCurve.THRESHOLD_DB,
-                    BassCurve.KNEE_DB, GATE_DB, 1f, 0f, curve.boost(index));
-        }
-
         private static DynamicsProcessing.Config configuration() {
-            BassCurve flat = new BassCurve(0);
-            DynamicsProcessing.Mbc mbc = new DynamicsProcessing.Mbc(true, true, BassCurve.BANDS);
-            for (int i = 0; i < BassCurve.BANDS; i++) mbc.setBand(i, band(flat, i));
-            // Shared link group for residual full-band peaks only.
-            DynamicsProcessing.Limiter limiter = new DynamicsProcessing.Limiter(true, true,
-                    0, LIMIT_ATTACK_MS, LIMIT_RELEASE_MS, LIMIT_RATIO, LIMIT_DB, 0f);
+            DynamicsProcessing.Eq eq = new DynamicsProcessing.Eq(true, true, BassCurve.BANDS);
+            for (int i = 0; i < BassCurve.BANDS; i++) {
+                eq.setBand(i, new DynamicsProcessing.EqBand(true, BassCurve.edge(i), 0f));
+            }
+            // Only the EQ stage is present. The platform adapts the two identical
+            // channel templates to the session's actual channel count.
             return new DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2,
-                    false, 0, true, BassCurve.BANDS, false, 0, true)
+                    true, BassCurve.BANDS, false, 0, false, 0, false)
                     .setPreferredFrameDuration(32f)
                     .setInputGainAllChannelsTo(BassCurve.INPUT_DB)
-                    .setMbcAllChannelsTo(mbc)
-                    .setLimiterAllChannelsTo(limiter)
+                    .setPreEqAllChannelsTo(eq)
                     .build();
         }
 
         @Override void write(BassCurve to) {
             for (int i = 1; i < BassCurve.BANDS - 1; i++) {
-                effect.setMbcBandAllChannelsTo(i, band(to, i));
+                effect.setPreEqBandAllChannelsTo(i, new DynamicsProcessing.EqBand(
+                        true, BassCurve.edge(i), to.boost(i)));
             }
         }
 
         @Override Result verify(BassCurve target) {
+            DynamicsProcessing.Config config = effect.getConfig();
             int channels = effect.getChannelCount();
-            if (channels <= 0) throw new IllegalStateException("No channels");
+            // Fall back to the graphic EQ if a device forces any other stage on.
+            if (channels <= 0 || !config.isPreEqInUse() || config.isMbcInUse()
+                    || config.isPostEqInUse() || config.isLimiterInUse()) {
+                throw new IllegalStateException("Static EQ configuration unavailable");
+            }
             for (int ch = 0; ch < channels; ch++) {
-                DynamicsProcessing.Limiter limiter = effect.getLimiterByChannelIndex(ch);
-                DynamicsProcessing.Mbc mbc = effect.getMbcByChannelIndex(ch);
-                if (!mbc.isInUse() || !mbc.isEnabled() || mbc.getBandCount() != BassCurve.BANDS
-                        || !limiter.isInUse() || !limiter.isEnabled() || limiter.getLinkGroup() != 0
-                        || !near(limiter.getThreshold(), LIMIT_DB)
-                        || !near(limiter.getAttackTime(), LIMIT_ATTACK_MS)
-                        || !near(limiter.getReleaseTime(), LIMIT_RELEASE_MS)
-                        || !near(limiter.getRatio(), LIMIT_RATIO) || !near(limiter.getPostGain(), 0)
-                        || !near(effect.getInputGainByChannelIndex(ch), BassCurve.INPUT_DB)) {
-                    throw new IllegalStateException("Unconfirmed channel settings");
+                DynamicsProcessing.Eq eq = config.getPreEqByChannelIndex(ch);
+                if (!eq.isInUse() || !eq.isEnabled() || eq.getBandCount() != BassCurve.BANDS
+                        || !near(config.getInputGainByChannelIndex(ch), BassCurve.INPUT_DB)) {
+                    throw new IllegalStateException("Unconfirmed EQ channel");
                 }
                 for (int i = 0; i < BassCurve.BANDS; i++) {
-                    DynamicsProcessing.MbcBand actual = mbc.getBand(i);
+                    DynamicsProcessing.EqBand actual = eq.getBand(i);
                     if (!actual.isEnabled() || !near(actual.getCutoffFrequency(), BassCurve.edge(i))
-                            || !near(actual.getAttackTime(), BASS_ATTACK_MS)
-                            || !near(actual.getReleaseTime(), BASS_RELEASE_MS)
-                            || !near(actual.getThreshold(), BassCurve.THRESHOLD_DB)
-                            || !near(actual.getRatio(), target.ratio(i))
-                            || !near(actual.getKneeWidth(), BassCurve.KNEE_DB)
-                            || !near(actual.getExpanderRatio(), 1f)
-                            || !near(actual.getNoiseGateThreshold(), GATE_DB)
-                            || !near(actual.getPreGain(), 0f)
-                            || !near(actual.getPostGain(), target.boost(i))) {
-                        throw new IllegalStateException("Unconfirmed multiband settings");
+                            || !near(actual.getGain(), target.boost(i))) {
+                        throw new IllegalStateException("Unconfirmed EQ band");
                     }
                 }
             }
-            return new Result("DynamicsProcessing", "Динамическое усиление баса", target.gainDb);
+            return new Result("StaticEq", "Фиксированное усиление", target.gainDb);
         }
 
         private static boolean near(float measured, float expected) {
@@ -282,7 +259,7 @@ public final class BassEngine implements AutoCloseable {
             int peak = 0;
             for (short i = 0; i < levels.length; i++) {
                 int actual = effect.getBandLevel(i);
-                if (actual < 0 || actual > BassCurve.EQ_LIMIT_MB
+                if (actual < 0 || actual > maxMb || actual > BassCurve.MAX_GAIN_DB * 100
                         || (levels[i] == 0 && actual != 0)
                         || Math.abs(actual - levels[i]) > 50) {
                     throw new IllegalStateException("Unexpected equalizer levels");

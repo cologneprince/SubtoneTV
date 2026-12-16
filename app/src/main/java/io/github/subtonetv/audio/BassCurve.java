@@ -1,14 +1,11 @@
 package io.github.subtonetv.audio;
 
-/** Level-dependent bass boost. All gain values are in dB unless marked as millibels. */
+/** Static bass EQ. All gain values are in dB unless marked as millibels. */
 final class BassCurve {
     static final int MAX_GAIN_DB = 9;
-    static final float THRESHOLD_DB = -16f;
-    static final float KNEE_DB = 4f;
     static final float INPUT_DB = 0f;
-    static final int EQ_LIMIT_MB = 300;
 
-    // Fixed upper edges for the Android multiband processor. Leave DC, subsonic
+    // Fixed upper edges for the Android equalizer. Leave DC, subsonic
     // energy and everything above the transition region at unity.
     private static final int[] EDGES_HZ = {16, 80, 110, 145, 20000};
     private static final float[] WEIGHTS = {0f, 1f, 0.48f, 0.12f, 0f};
@@ -26,25 +23,18 @@ final class BassCurve {
 
     float boost(int band) { return gainDb * WEIGHTS[band]; }
 
-    float ratio(int band) {
-        // At -3 dBFS RMS (roughly a full-scale sine), compression cancels
-        // the added boost. Unboosted bands are always 1:1, including during ramps.
-        float span = -3f - THRESHOLD_DB;
-        return span / (span - boost(band));
-    }
-
+    // Smooth only explicit changes from the remote, independently of signal level.
     BassCurve towards(BassCurve target, int step, int count) {
         if (step == count) return target;
         return new BassCurve(gainDb + (target.gainDb - gainDb) * step / count);
     }
 
-    // Some devices provide only a graphic EQ, without a limiter. Never emulate
-    // boost by lowering other bands. Restrict its gain to +3 dB or the driver limit.
+    // Respect the driver's writable range without lowering unrelated bands.
     short[] equalizerLevels(int[] centersHz, int maxMb) {
         if (maxMb <= 0 || centersHz.length < 2 || centersHz[centersHz.length - 1] < 400) {
             throw new IllegalArgumentException("Insufficient equalizer range");
         }
-        int peak = Math.min(Math.round(gainDb * 100), Math.min(EQ_LIMIT_MB, maxMb));
+        int peak = Math.min(Math.round(gainDb * 100), maxMb);
         short[] levels = new short[centersHz.length];
         int previous = 0;
         boolean bass = false;

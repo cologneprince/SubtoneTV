@@ -5,56 +5,45 @@ import java.util.Arrays;
 /** Regression checks for intended gains. The Android driver is tested separately. */
 public final class BassCurveTest {
     public static void main(String[] args) {
+        check(BassCurve.MAX_GAIN_DB == 9, "gain range");
+        check(BassCurve.INPUT_DB == 0f, "input gain must remain at unity");
         for (int step = 0; step <= 90; step++) {
-            BassCurve curve = new BassCurve(step / 10f);
-            verifyDynamics(curve);
-            verifyGraphicEq(curve);
+            float requested = step / 10f;
+            BassCurve curve = new BassCurve(requested);
+            verifyStaticGain(curve, requested);
+            verifyGraphicEq(curve, 180);
+            verifyGraphicEq(curve, 650);
+            verifyGraphicEq(curve, 1500);
         }
         verifyRamps();
         verifyEqualizerLimits();
         verifyInvalidParameters();
-        System.out.println("BassCurveTest passed (91 gain values, dynamics, unity, transitions and EQ limits)");
+        System.out.println("BassCurveTest passed (91 static gains, unity, transitions and hardware ranges)");
     }
 
-    private static void verifyDynamics(BassCurve curve) {
-        check(BassCurve.INPUT_DB == 0f, "a bass change must not lower input gain");
+    private static void verifyStaticGain(BassCurve curve, float requested) {
+        check(Math.abs(curve.gainDb - requested) < .0001f, "incorrect gain");
         check(BassCurve.edge(0) < 20 && curve.boost(0) == 0, "subsonic boost");
-        check(BassCurve.edge(1) >= 60 && curve.boost(1) == curve.gainDb, "bass boost");
+        check(BassCurve.edge(1) >= 60 && Math.abs(curve.boost(1) - requested) < .0001f, "bass boost");
+        check(Math.abs(curve.boost(2) - requested * .48f) < .0001f, "upper bass");
+        check(Math.abs(curve.boost(3) - requested * .12f) < .0001f, "transition band");
         int last = BassCurve.BANDS - 1;
         check(BassCurve.edge(last - 1) <= 150 && BassCurve.edge(last) >= 20000, "voice band boundary");
-        check(curve.boost(last) == 0f && curve.ratio(last) == 1f, "voice/treble level");
-        for (int band = 0; band < BassCurve.BANDS; band++) {
-            if (band > 0) check(BassCurve.edge(band) > BassCurve.edge(band-1), "band order");
+        check(curve.boost(last) == 0f, "voice/treble level");
+        for (int band = 1; band < BassCurve.BANDS; band++) {
+            check(BassCurve.edge(band) > BassCurve.edge(band-1), "band order");
             if (band > 1) check(curve.boost(band) <= curve.boost(band-1), "uneven roll-off");
-            check(curve.boost(band) >= 0f, "negative make-up gain");
-            check(curve.ratio(band) >= 1f && curve.ratio(band) <= 4f, "compressor ratio");
-            if (curve.boost(band) == 0f) check(curve.ratio(band) == 1f, "non-bass compression");
-            double previous = Double.POSITIVE_INFINITY;
-            for (int input = -60; input <= -3; input++) {
-                double boost = expectedBoost(curve, band, input);
-                check(boost >= -0.0001 && boost <= previous + .0001, "gain must ease toward unity");
-                previous = boost;
-                if (input <= -20) check(Math.abs(boost - curve.boost(band)) < .0001, "quiet detail");
-                if (band == last || band == 0) check(boost == 0d, "unrelated frequencies changed");
-            }
-            check(Math.abs(previous) < .0001, "full-scale sine should not receive added gain");
+            check(curve.boost(band) >= 0f, "negative EQ gain");
         }
     }
 
-    // Steady-state soft-knee model. Excludes vendor-specific smoothing and the final limiter.
-    private static double expectedBoost(BassCurve curve, int band, double inputDb) {
-        double x = inputDb - BassCurve.THRESHOLD_DB;
-        double width = BassCurve.KNEE_DB;
-        double over = x < -width/2 ? 0 : x > width/2 ? x : Math.pow(x + width/2, 2) / (2*width);
-        return curve.boost(band) - over * (1 - 1d / curve.ratio(band));
-    }
-
-    private static void verifyGraphicEq(BassCurve curve) {
-        int[] bands = {10, 31, 63, 90, 125, 150, 230, 500, 1000, 4000, 8000, 16000};
-        short[] levels = curve.equalizerLevels(bands, 1500);
-        int peak = Math.min(300, Math.round(curve.gainDb * 100));
-        check(levels[0] == 0 && levels[1] == peak && levels[2] == peak, "bass amplitude");
-        for (int i = 3; i < levels.length; i++) {
+    private static void verifyGraphicEq(BassCurve curve, int maxMb) {
+        int[] bands = {10, 20, 31, 63, 80, 90, 125, 150, 230, 500, 1000, 4000, 8000, 16000};
+        short[] levels = curve.equalizerLevels(bands, maxMb);
+        int peak = Math.min(maxMb, Math.round(curve.gainDb * 100));
+        check(levels.length == bands.length && levels[0] == 0, "graphic EQ subsonic level");
+        for (int i = 1; i <= 4; i++) check(levels[i] == peak, "bass amplitude");
+        for (int i = 5; i < levels.length; i++) {
             check(levels[i] <= levels[i - 1] && levels[i] >= 0, "EQ must never attenuate");
             if (bands[i] >= 150) check(levels[i] == 0, "voice/treble changed by EQ");
         }
@@ -66,9 +55,9 @@ public final class BassCurveTest {
         for (int step = 1; step <= 5; step++) {
             BassCurve up = from.towards(to, step, 5);
             BassCurve down = to.towards(from, step, 5);
-            verifyDynamics(up);
-            verifyDynamics(down);
-            check(Math.abs(up.gainDb + down.gainDb - 9) < 0.001f, "asymmetric gain ramp");
+            float delta = 9f * step / 5;
+            verifyStaticGain(up, delta);
+            verifyStaticGain(down, 9f - delta);
         }
         check(from.towards(to, 5, 5) == to, "target not reached");
     }
@@ -79,7 +68,7 @@ public final class BassCurveTest {
         check(Arrays.equals(curve.equalizerLevels(coarse, 180),
                 new short[]{180, 0, 0, 0, 0}), "limited adjustment range");
         check(Arrays.equals(curve.equalizerLevels(coarse, 1500),
-                new short[]{300, 0, 0, 0, 0}), "graphic EQ ceiling");
+                new short[]{900, 0, 0, 0, 0}), "full requested gain on capable hardware");
         check(Arrays.equals(new BassCurve(0).equalizerLevels(coarse, 1500),
                 new short[5]), "zero gain");
     }
