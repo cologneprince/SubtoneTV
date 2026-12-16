@@ -21,17 +21,16 @@ import java.util.Locale;
 
 /** TV layout in a 1280 x 720 design space with a 5% title-safe margin. */
 final class Dashboard extends ViewGroup {
-    static final int POWER = 0, PROFILE = 1, GAIN = 2, FREQUENCY = 3, MODE = 4, CHECK = 5, HELP = 6;
+    static final int POWER = 0, GAIN = 1, MODE = 2, CHECK = 3, HELP = 4;
     private static final int WHITE = 0xfff5f8ff, DIM = 0xffa8bad0, MINT = 0xff65eadc,
             AMBER = 0xffffc47d, INK = 0xff092028;
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final Typeface REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
     private static final int[][] BOX = {
-        {686, 119, 530, 74}, {686, 205, 530, 69}, {686, 286, 530, 88},
-        {686, 386, 530, 88}, {686, 486, 530, 69}, {686, 567, 259, 65}, {957, 567, 259, 65}
+        {686, 138, 530, 87}, {686, 241, 530, 166}, {686, 423, 530, 93},
+        {686, 532, 257, 82}, {959, 532, 257, 82}
     };
-    private static final String[] LABELS = {"Обработка", "Профиль", "Усиление", "Частота среза",
-            "Режим", "Тест баса", "Подключение"};
+    private static final String[] LABELS = {"Обработка", "Усиление", "Режим", "Тест баса", "Подключение"};
     private static final String[] STATUS = {"Выключено", "Подключение", "Ожидание плеера",
             "Эффект включён", "Эффект недоступен"};
 
@@ -46,9 +45,8 @@ final class Dashboard extends ViewGroup {
             new int[]{0x0041dfdb,0xbe42edd6,0xff81f6e9,0xff4c9cf5,0xaa6f70fb,0x006365ec},
             new float[]{0,.15f,.38f,.63f,.85f,1}, Shader.TileMode.CLAMP);
     private float scale;
-    private int dx, dy, gain, hz;
+    private int dx, dy, gain;
     private boolean players, testing;
-    private String profile;
     private String testMessage;
     private BassService.State state;
     private int tone;
@@ -79,15 +77,13 @@ final class Dashboard extends ViewGroup {
 
     void setAction(Action action) { this.action = action; }
 
-    void render(BassService.State state, int gain, int hz, boolean players, String testMessage, String profile) {
-        boolean rebuild = this.gain != gain || this.hz != hz;
+    void render(BassService.State state, int gain, boolean players, String testMessage) {
+        boolean rebuild = this.gain != gain;
         this.state = state;
         this.gain = gain;
-        this.hz = hz;
         this.players = players;
         this.testMessage = testMessage;
         testing = testMessage != null;
-        this.profile = profile;
         tone = state.active ? MINT : state.status == BassService.Status.ERROR ? AMBER : DIM;
         if (rebuild) shape();
         String text;
@@ -103,14 +99,12 @@ final class Dashboard extends ViewGroup {
             text = "Уменьшите громкость перед тестом. Прозвучат три тихих импульса на 50, 70 и 90 Гц.";
         } else if (state.active && "Equalizer".equals(state.mode)) {
             String delta = String.format(Locale.forLanguageTag("ru"), "%.1f", state.effectiveGainDb);
-            title = "Системный эквалайзер";
-            text = "Бас выделен на +" + delta + " дБ относительно других частот. Полоса " + state.frequencyHz
-                    + " Гц. Общая громкость может снизиться.";
+            title = "Системный эквалайзер   ·   +" + delta + " дБ";
+            text = "Телевизор не поддерживает динамическую обработку. Доступно до +3 дБ. Прошивка может ограничить громкость.";
         } else if (state.active) {
-            title = "Эквалайзер и лимитер";
-            text = gain > 6 ? "При гуле или искажениях уменьшите усиление. Лимитер снижает риск перегрузки."
-                    : players ? "Сеансов с эффектом — " + state.sessions + ". Обработка продолжится после выхода на главный экран."
-                    : "Эффект подключён к общему миксу. Звук в режиме сквозной передачи может идти в обход эквалайзера.";
+            title = "Динамический бас";
+            text = players ? "Подключено сеансов — " + state.sessions + ". На громких нотах прибавка баса автоматически уменьшается."
+                    : "На громких нотах прибавка баса уменьшается. Лимитер сдерживает оставшиеся пики.";
         } else if (players) {
             title = "Совместимые плееры";
             text = state.running ? state.detail + " Плеер должен открыть новый аудиосеанс."
@@ -131,7 +125,7 @@ final class Dashboard extends ViewGroup {
             double t = j / 52d;
             for (int x = 0; x <= 670; x += 4) {
                 double u = x / 670d;
-                double a = u * (8.4 + hz * .018) + t * 3.1;
+                double a = u * (9.5 + gain * .1) + t * 3.1;
                 double b = Math.sin(u * 5 - t * 3.4 + .3);
                 float y = (float) (Math.sin(a) * (.38 + .58 * b * b)
                         + .32 * Math.sin(1.68 * a + 1.5 * t) + .30 * Math.cos(5 * u - 3 * t));
@@ -139,7 +133,7 @@ final class Dashboard extends ViewGroup {
                 else wave.lineTo(x,y);
             }
         }
-        // Keep every preset clear of the readout above and the description below.
+        // Keep the wave clear of the readout above and the description below.
         RectF bounds = new RectF();
         wave.computeBounds(bounds, true);
         float extent = 64 + gain * 3.8f;
@@ -226,8 +220,8 @@ final class Dashboard extends ViewGroup {
         label(c, "← →", 260, 678, 21, WHITE, MEDIUM);
         label(c, "Изменить", 313, 678, 17, DIM, REGULAR);
         label(c, "OK", 455, 678, 18, WHITE, MEDIUM);
-        label(c, "Выбрать", 492, 678, 17, DIM, REGULAR);
-        if (state.running) right(c, "Обработка работает в фоне", 1214, 678, 17, DIM);
+        label(c, tiles[GAIN].isFocused() ? "Сравнить" : "Выбрать", 492, 678, 17, DIM, REGULAR);
+        if (state.running) right(c, "Служба активна", 1214, 678, 17, DIM);
     }
 
     private float label(Canvas c, String s, float x, float y, float size, int color, Typeface face) {
@@ -259,7 +253,8 @@ final class Dashboard extends ViewGroup {
             setOnClickListener(v -> action.select(index, 0));
             setOnFocusChangeListener((v, hasFocus) -> {
                 invalidate();
-                if (index == CHECK && state != null) render(state, gain, hz, players, testMessage, profile);
+                Dashboard.this.invalidate();
+                if (index == CHECK && state != null) render(state, gain, players, testMessage);
             });
         }
 
@@ -268,9 +263,7 @@ final class Dashboard extends ViewGroup {
         void update() {
             switch (index) {
                 case POWER: value = state.running ? "Вкл" : "Выкл"; break;
-                case PROFILE: value = profile; break;
                 case GAIN: value = "+" + gain + " дБ"; break;
-                case FREQUENCY: value = hz + " Гц"; break;
                 case MODE: value = players ? "Плееры" : "Общий микс"; break;
                 default: value = "";
             }
@@ -281,7 +274,7 @@ final class Dashboard extends ViewGroup {
         @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
             if (index <= MODE && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
                     || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-                if (event.getRepeatCount() == 0 || index == GAIN || index == FREQUENCY) {
+                if (event.getRepeatCount() == 0 || index == GAIN) {
                     action.select(index, keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
                 }
                 return true;
@@ -300,7 +293,7 @@ final class Dashboard extends ViewGroup {
             pen.setColor(hot ? (isPressed() ? 0xff4bcbbb : MINT) : 0xff152132);
             c.drawRoundRect(0, 0, w, h, 17, 17, pen);
             if (index == POWER) {
-                stroke(c, primary, 2.7f);
+                stroke(primary, 2.7f);
                 c.drawArc(26, y-12, 52, y+14, -51, 282, false, pen);
                 c.drawLine(39, y-15, 39, y-1, pen);
                 pen.setStyle(Paint.Style.FILL);
@@ -310,27 +303,35 @@ final class Dashboard extends ViewGroup {
                 c.drawRoundRect(w-78, y-15, w-24, y+15, 16, 16, pen);
                 pen.setColor(state.running ? (hot ? MINT : INK) : WHITE);
                 c.drawCircle(w-(state.running ? 39 : 63), y, 11, pen);
-            } else if (index == PROFILE || index == MODE) {
+            } else if (index == MODE) {
                 label(c, name(), 25, y+8, 22, primary, MEDIUM);
                 float start = right(c, value, w-55, y+8, 22, accent);
-                if (index == PROFILE || players) arrow(c, start-23, y, -1, accent);
-                if (index == PROFILE || !players) arrow(c, w-28, y, 1, accent);
-            } else if (index == GAIN || index == FREQUENCY) {
-                label(c, name(), 25, 37, 22, primary, MEDIUM);
-                right(c, value, w-25, 37, 22, accent);
-                float fraction = index == GAIN ? (gain-1)/8f : (hz-40)/120f;
-                float x = 29 + (w-58)*fraction;
+                if (players) arrow(c, start-23, y, -1, accent);
+                if (!players) arrow(c, w-28, y, 1, accent);
+            } else if (index == GAIN) {
+                label(c, name(), 26, 44, 23, primary, MEDIUM);
+                right(c, value, w-26, 44, 24, accent);
+                float origin = 39, step = (w - 2*origin) / 8;
+                float x = origin + (gain-1)*step;
+                int muted = hot ? 0x88092028 : DIM;
                 pen.setColor(hot ? 0x39092028 : 0xff35455a);
-                c.drawRoundRect(29, 60, w-29, 65, 3, 3, pen);
+                c.drawRoundRect(origin, 81, w-origin, 88, 4, 4, pen);
                 pen.setColor(accent);
-                c.drawRoundRect(29, 60, x, 65, 3, 3, pen);
-                c.drawCircle(x, 62.5f, 8.5f, pen);
+                c.drawRoundRect(origin, 81, x, 88, 4, 4, pen);
+                for (int i = 1; i <= 9; i++) {
+                    float tick = origin + (i-1)*step;
+                    pen.setColor(i <= gain ? accent : muted);
+                    c.drawCircle(tick, 84.5f, i == gain ? 13 : 4, pen);
+                    label(c, Integer.toString(i), tick-6, 135, 20, i == gain ? accent : muted, MEDIUM);
+                }
+                pen.setColor(hot ? MINT : INK);
+                c.drawCircle(x, 84.5f, 5, pen);
             } else {
                 pen.setTypeface(MEDIUM);
                 pen.setTextSize(21);
                 float x = (w - pen.measureText(name()) - 37) * .5f;
                 if (index == HELP) {
-                    stroke(c, accent, 2.2f);
+                    stroke(accent, 2.2f);
                     c.drawCircle(x+11, y, 12, pen);
                     pen.setStyle(Paint.Style.FILL);
                     label(c, "?", x+6, y+6, 17, accent, MEDIUM);
@@ -351,14 +352,14 @@ final class Dashboard extends ViewGroup {
             c.restore();
         }
 
-        private void stroke(Canvas c, int color, float width) {
+        private void stroke(int color, float width) {
             pen.setStyle(Paint.Style.STROKE);
             pen.setColor(color);
             pen.setStrokeWidth(width);
         }
 
         private void arrow(Canvas c, float x, float y, int direction, int color) {
-            stroke(c, color, 2.4f);
+            stroke(color, 2.4f);
             c.drawLine(x - direction*3, y-6, x + direction*3, y, pen);
             c.drawLine(x - direction*3, y+6, x + direction*3, y, pen);
             pen.setStyle(Paint.Style.FILL);

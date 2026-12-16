@@ -2,7 +2,6 @@ package io.github.subtonetv;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -14,13 +13,10 @@ import android.view.WindowManager;
 import android.widget.Toast;
 
 public final class MainActivity extends Activity implements BassService.Listener {
-    private static final String[] PROFILES = {"Мягкий", "Баланс", "Кино", "Музыка", "Глубокий"};
-    private static final int[] GAINS = {2, 3, 5, 4, 6};
-    private static final int[] CUTOFFS = {70, 80, 80, 100, 60};
     private SharedPreferences prefs;
     private Dashboard panel;
     private BassCheck check;
-    private int gain, frequency;
+    private int gain;
     private boolean players, testing;
     private String testMessage;
 
@@ -29,7 +25,6 @@ public final class MainActivity extends Activity implements BassService.Listener
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         gain = clamp(prefs.getInt("gain", 3), 1, 9);
-        frequency = clamp(prefs.getInt("hz", 80) / 10, 4, 16) * 10;
         players = prefs.getBoolean("players", false);
         panel = new Dashboard(this);
         panel.setAction(this::select);
@@ -74,22 +69,12 @@ public final class MainActivity extends Activity implements BassService.Listener
     @Override public void onState(BassService.State state) { render(); }
 
     private void render() {
-        int index = profileIndex();
-        panel.render(BassService.state(), gain, frequency, players, testMessage,
-                index < 0 ? "Свой" : PROFILES[index]);
-    }
-
-    private int profileIndex() {
-        for (int i = 0; i < PROFILES.length; i++) {
-            if (gain == GAINS[i] && frequency == CUTOFFS[i]) return i;
-        }
-        return -1;
+        panel.render(BassService.state(), gain, players, testMessage);
     }
 
     private void applySettings() {
-        prefs.edit().putInt("gain", gain).putInt("hz", frequency)
-                .putBoolean("players", players).apply();
-        if (BassService.state().running) BassService.configure(this, gain, frequency, players);
+        prefs.edit().putInt("gain", gain).putBoolean("players", players).apply();
+        if (BassService.state().running) BassService.configure(this, gain, players);
         render();
     }
 
@@ -99,7 +84,7 @@ public final class MainActivity extends Activity implements BassService.Listener
         if (!turnOn) {
             BassService.stop(this);
         } else {
-            BassService.configure(this, gain, frequency, players);
+            BassService.configure(this, gain, players);
             if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked", false)
                     && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                        != PackageManager.PERMISSION_GRANTED) {
@@ -128,54 +113,19 @@ public final class MainActivity extends Activity implements BassService.Listener
                 if (testing) check.stop();
                 players = next;
                 break;
-            case Dashboard.PROFILE:
-                if (direction == 0) {
-                    pick(row);
-                    return;
-                }
-                int index = profileIndex();
-                if (index < 0) index = direction > 0 ? 0 : PROFILES.length - 1;
-                else index = Math.floorMod(index + direction, PROFILES.length);
-                gain = GAINS[index];
-                frequency = CUTOFFS[index];
-                break;
             case Dashboard.GAIN:
-            case Dashboard.FREQUENCY:
+                // Compare against the original signal without losing the setting.
                 if (direction == 0) {
-                    pick(row);
+                    power(!BassService.state().running);
                     return;
                 }
-                if (row == Dashboard.GAIN) gain = clamp(gain + direction, 1, 9);
-                else frequency = clamp(frequency + direction * 10, 40, 160);
+                int value = clamp(gain + direction, 1, 9);
+                if (gain == value) return;
+                gain = value;
                 break;
             default: return;
         }
         applySettings();
-    }
-
-    private void pick(int row) {
-        boolean profile = row == Dashboard.PROFILE;
-        boolean level = row == Dashboard.GAIN;
-        String[] options = new String[profile ? PROFILES.length : level ? 9 : 13];
-        for (int i = 0; i < options.length; i++) {
-            options[i] = profile ? PROFILES[i] + "     +" + GAINS[i] + " дБ  ·  " + CUTOFFS[i] + " Гц"
-                    : level ? "+" + (i + 1) + " дБ" : (40 + i * 10) + " Гц";
-        }
-        int current = profile ? profileIndex() : level ? gain - 1 : (frequency - 40) / 10;
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(profile ? "Профиль" : level ? "Усиление баса" : "Частота среза")
-                .setSingleChoiceItems(options, current, (d, i) -> {
-                    if (profile) {
-                        gain = GAINS[i];
-                        frequency = CUTOFFS[i];
-                    } else if (level) gain = i + 1;
-                    else frequency = 40 + i * 10;
-                    applySettings();
-                    d.dismiss();
-                }).create();
-        dialog.show();
-        dialog.getListView().requestFocus();
-        dialog.getListView().setSelection(Math.max(0, current));
     }
 
     private static int clamp(int value, int min, int max) {

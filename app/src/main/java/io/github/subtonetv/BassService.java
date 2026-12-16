@@ -40,7 +40,8 @@ public final class BassService extends Service {
     private static final String CHANNEL = "bass_processing";
     private static final String STOP = "io.github.subtonetv.STOP";
     private static final String REQUEST = "request";
-    private static final String GAIN = "gainDb", CUTOFF = "cutoffHz", PLAYERS = "players";
+    private static final String GAIN = "gainDb", PLAYERS = "players";
+    private static final int MAX_GAIN_DB = 9;
     private static final int NOTIFICATION_ID = 1;
     private static final int MAX_SESSIONS = 8;
     private static final Pattern PACKAGE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+");
@@ -49,12 +50,11 @@ public final class BassService extends Service {
     public enum Status { OFF, STARTING, WAITING, ACTIVE, ERROR }
 
     private static final class Config {
-        final int gain, cutoff;
+        final int gain;
         final boolean players;
 
-        Config(int gain, int cutoff, boolean players) {
+        Config(int gain, boolean players) {
             this.gain = gain;
-            this.cutoff = cutoff;
             this.players = players;
         }
     }
@@ -62,7 +62,7 @@ public final class BassService extends Service {
     public static final class State {
         public final Status status;
         public final boolean running, active, players;
-        public final int gainDb, cutoffHz, sessions, frequencyHz;
+        public final int gainDb, sessions;
         public final float effectiveGainDb;
         public final String mode, detail;
 
@@ -72,12 +72,10 @@ public final class BassService extends Service {
             this.active = status == Status.ACTIVE;
             this.players = config != null && config.players;
             this.gainDb = config == null ? 0 : config.gain;
-            this.cutoffHz = config == null ? 0 : config.cutoff;
             this.detail = detail;
             this.sessions = count;
             this.mode = result == null ? "Off" : result.mode;
             this.effectiveGainDb = result == null ? 0 : result.gainDb;
-            this.frequencyHz = result == null ? 0 : result.frequencyHz;
         }
     }
 
@@ -104,14 +102,14 @@ public final class BassService extends Service {
         for (Listener listener : listeners) listener.onState(state);
     }
 
-    public static void configure(Context context, int gainDb, int cutoffHz, boolean players) {
+    public static void configure(Context context, int gainDb, boolean players) {
         if (gainDb <= 0) {
             stop(context);
             return;
         }
-        Config config = new Config(Math.min(gainDb, 9), Math.max(40, Math.min(160, cutoffHz)), players);
+        Config config = new Config(Math.min(gainDb, MAX_GAIN_DB), players);
         Intent intent = new Intent(context, BassService.class).putExtra(REQUEST, ++latestRequest)
-                .putExtra(GAIN, config.gain).putExtra(CUTOFF, config.cutoff).putExtra(PLAYERS, players);
+                .putExtra(GAIN, config.gain).putExtra(PLAYERS, players);
         try {
             if (current.running) context.startService(intent);
             else context.startForegroundService(intent);
@@ -177,10 +175,9 @@ public final class BassService extends Service {
         latestRequest = Math.max(latestRequest, request);
         SharedPreferences saved = getSharedPreferences(CHANNEL, MODE_PRIVATE);
         Config next = intent == null
-                ? new Config(saved.getInt(GAIN, 0), saved.getInt(CUTOFF, 80), saved.getBoolean(PLAYERS, false))
-                : new Config(intent.getIntExtra(GAIN, 0), intent.getIntExtra(CUTOFF, 80),
-                        intent.getBooleanExtra(PLAYERS, false));
-        if (next.gain < 1 || next.gain > 9 || next.cutoff < 40 || next.cutoff > 160) {
+                ? new Config(saved.getInt(GAIN, 0), saved.getBoolean(PLAYERS, false))
+                : new Config(intent.getIntExtra(GAIN, 0), intent.getBooleanExtra(PLAYERS, false));
+        if (next.gain < 1 || next.gain > MAX_GAIN_DB) {
             finish(OFF);
             return START_NOT_STICKY;
         }
@@ -199,9 +196,8 @@ public final class BassService extends Service {
             finish(new State(Status.ERROR, next, "Не удалось запустить обработку звука.", null, 0));
             return START_NOT_STICKY;
         }
-        // Only the system's sticky-service restart reads this profile. No boot receiver.
-        saved.edit().putInt(GAIN, next.gain).putInt(CUTOFF, next.cutoff)
-                .putBoolean(PLAYERS, next.players).apply();
+        // Restore the active settings only on a system-initiated sticky-service restart.
+        saved.edit().putInt(GAIN, next.gain).putBoolean(PLAYERS, next.players).apply();
         requested = next;
         worker.post(configureEffects);
         return START_STICKY;
@@ -295,7 +291,7 @@ public final class BassService extends Service {
         registered = enable;
     }
 
-    // These broadcasts are public. They can neither start the service nor change its profile.
+    // These broadcasts are public. They cannot start the service or change the gain.
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         private long window;
         private int opened;
@@ -374,7 +370,7 @@ public final class BassService extends Service {
     }
 
     private String apply(int id, Session session) {
-        session.result = session.engine.apply(id, applied.gain, applied.cutoff);
+        session.result = session.engine.apply(id, applied.gain);
         if (session.result.active) return null;
         session.engine.close();
         return session.result.detail;
@@ -384,6 +380,8 @@ public final class BassService extends Service {
         String error = null;
         Iterator<Map.Entry<Integer, Session>> it = sessions.entrySet().iterator();
         while (it.hasNext()) {
+            // Skip stale slider work between sessions. A route change still needs every rebind.
+            if (requested == null || (!reset && requested != applied)) return;
             Map.Entry<Integer, Session> entry = it.next();
             Session session = entry.getValue();
             if (reset) {

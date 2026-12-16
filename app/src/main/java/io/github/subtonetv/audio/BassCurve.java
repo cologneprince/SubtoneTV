@@ -1,81 +1,63 @@
 package io.github.subtonetv.audio;
 
-/** Audio policy independent of the device's audio-effect implementation. */
+/** Level-dependent bass boost. All gain values are in dB unless marked as millibels. */
 final class BassCurve {
     static final int MAX_GAIN_DB = 9;
-    static final int MIN_HZ = 40;
-    static final int MAX_HZ = 160;
-    static final int BANDS = 5;
+    static final float THRESHOLD_DB = -16f;
+    static final float KNEE_DB = 4f;
+    static final float INPUT_DB = 0f;
+    static final int EQ_LIMIT_MB = 300;
 
+    // Fixed upper edges for the Android multiband processor. Leave DC, subsonic
+    // energy and everything above the transition region at unity.
+    private static final int[] EDGES_HZ = {16, 80, 110, 145, 20000};
+    private static final float[] WEIGHTS = {0f, 1f, 0.48f, 0.12f, 0f};
+    static final int BANDS = EDGES_HZ.length;
     final float gainDb;
-    final int cutoffHz;
-    final float inputDb;
 
-    BassCurve(float gainDb, int cutoffHz) {
-        if (!(gainDb >= 0 && gainDb <= MAX_GAIN_DB) || cutoffHz < MIN_HZ || cutoffHz > MAX_HZ) {
-            throw new IllegalArgumentException("Invalid bass curve");
+    BassCurve(float gainDb) {
+        if (!(gainDb >= 0 && gainDb <= MAX_GAIN_DB)) {
+            throw new IllegalArgumentException("Invalid bass gain");
         }
         this.gainDb = gainDb;
-        this.cutoffHz = cutoffHz;
-        // Limit the net low-frequency increase before the linked limiter to +3 dB.
-        inputDb = -Math.max(gainDb * 0.5f, gainDb - 3f);
     }
 
-    // DynamicsProcessing uses upper band edges in Hz, not centre frequencies.
-    int edge(int band) {
-        switch (band) {
-            case 0: return 15;
-            case 1: return cutoffHz;
-            case 2: return Math.round(1.35f * cutoffHz);
-            case 3: return Math.round(1.75f * cutoffHz);
-            case 4: return 20000;
-            default: throw new IllegalArgumentException("Invalid band");
-        }
-    }
+    static int edge(int band) { return EDGES_HZ[band]; }
 
-    float boost(int band) {
-        switch (band) {
-            case 0: return 0f;
-            case 1: return gainDb;
-            case 2: return gainDb * 0.50f;
-            case 3: return gainDb * 0.15f;
-            case 4: return 0f;
-            default: throw new IllegalArgumentException("Invalid band");
-        }
+    float boost(int band) { return gainDb * WEIGHTS[band]; }
+
+    float ratio(int band) {
+        // At -3 dBFS RMS (roughly a full-scale sine), compression cancels
+        // the added boost. Unboosted bands are always 1:1, including during ramps.
+        float span = -3f - THRESHOLD_DB;
+        return span / (span - boost(band));
     }
 
     BassCurve towards(BassCurve target, int step, int count) {
         if (step == count) return target;
-        float mix = step / (float) count;
-        return new BassCurve(gainDb + (target.gainDb - gainDb) * mix,
-                Math.round(cutoffHz + (target.cutoffHz - cutoffHz) * mix));
+        return new BassCurve(gainDb + (target.gainDb - gainDb) * step / count);
     }
 
-    // A graphic EQ has no linked limiter. Keep every band at or below unity.
-    // The hardware may only expose a single bass band, e.g. 60 Hz.
-    short[] equalizerLevels(int[] centersHz, int minMb) {
-        if (minMb >= 0 || centersHz.length < 2 || centersHz[centersHz.length - 1] < 400) {
+    // Some devices provide only a graphic EQ, without a limiter. Never emulate
+    // boost by lowering other bands. Restrict its gain to +3 dB or the driver limit.
+    short[] equalizerLevels(int[] centersHz, int maxMb) {
+        if (maxMb <= 0 || centersHz.length < 2 || centersHz[centersHz.length - 1] < 400) {
             throw new IllegalArgumentException("Insufficient equalizer range");
         }
-        int firstBass = 0;
-        int previous = 0;
-        for (int hz : centersHz) {
-            if (hz <= previous) throw new IllegalArgumentException("Invalid band order");
-            if (hz >= 20 && firstBass == 0) firstBass = hz;
-            previous = hz;
-        }
-        if (firstBass == 0 || firstBass > MAX_HZ) {
-            throw new IllegalArgumentException("No bass band");
-        }
-        int knee = Math.max(cutoffHz, firstBass);
-        int depthMb = Math.min(Math.round(gainDb * 100), Math.min(600, -minMb));
+        int peak = Math.min(Math.round(gainDb * 100), Math.min(EQ_LIMIT_MB, maxMb));
         short[] levels = new short[centersHz.length];
+        int previous = 0;
+        boolean bass = false;
         for (int i = 0; i < centersHz.length; i++) {
-            float x = centersHz[i] / (float) knee - 1f;
-            x = centersHz[i] < 20 ? 1f : Math.max(0f, Math.min(1f, x));
-            float slope = x * x * (3f - 2f * x);
-            levels[i] = (short) -Math.round(slope * depthMb);
+            int hz = centersHz[i];
+            if (hz <= previous) throw new IllegalArgumentException("Invalid band order");
+            previous = hz;
+            if (hz < 20 || hz >= 150) continue;
+            bass = true;
+            float x = Math.max(0f, (hz - 80) / 70f);
+            levels[i] = (short) Math.round(peak * (1f - x * x * (3f - 2f * x)));
         }
+        if (!bass) throw new IllegalArgumentException("No bass band");
         return levels;
     }
 }
