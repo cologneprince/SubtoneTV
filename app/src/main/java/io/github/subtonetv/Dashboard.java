@@ -92,26 +92,28 @@ final class Dashboard extends ViewGroup {
             text = "Три тихих импульса. Сравните звучание с обработкой и без неё при одинаковой громкости.";
         } else if (state.status == BassService.Status.ERROR && players == state.players) {
             title = state.detail;
-            text = players ? "Проверьте настройки плеера и включите обработку снова."
-                    : "Выберите режим «Плееры», включите обработку и перезапустите воспроизведение.";
+            text = "Проверьте настройки звука телевизора и включите обработку снова.";
         } else if (tiles[CHECK].isFocused()) {
             title = "Проверка звучания";
             text = "Уменьшите громкость перед тестом. Прозвучат три тихих импульса на 50, 70 и 90 Гц.";
+        } else if (state.status == BassService.Status.WAITING) {
+            title = players ? "Ожидание аудиосеанса" : "Авто   ·   Подключение к плеерам";
+            text = state.detail;
         } else if (state.active && "Equalizer".equals(state.mode)) {
             String delta = String.format(Locale.forLanguageTag("ru"), "%.1f", state.effectiveGainDb);
-            title = "Системный эквалайзер   ·   +" + delta + " дБ";
-            text = "Уровень зависит от доступных полос телевизора. Если звук искажается, уменьшите усиление.";
+            title = "Плееры   ·   Эквалайзер ТВ   ·   +" + delta + " дБ";
+            text = "Подключено сеансов — " + state.sessions
+                    + ". Усиление задано для низких частот плеера. Общий микс без обработки.";
         } else if (state.active) {
-            title = "Фиксированное усиление";
-            text = (players ? "Подключено сеансов — " + state.sessions + ". " : "Усиление одинаково в тихих и громких сценах. ")
-                    + "Если слышны искажения, уменьшите усиление.";
+            title = (state.direct ? "Плееры" : "Общий микс") + "   ·   " + state.mode;
+            text = (state.direct ? "Подключено сеансов — " + state.sessions + ". " : "")
+                    + "Усилены только низкие частоты. Вход, средние и высокие частоты — 0 дБ.";
         } else if (players) {
             title = "Совместимые плееры";
-            text = state.running ? state.detail + " Плеер должен открыть новый аудиосеанс."
-                    : "После включения заново запустите воспроизведение в плеере с поддержкой внешнего эквалайзера.";
+            text = "После включения заново запустите воспроизведение в плеере с поддержкой внешнего эквалайзера.";
         } else {
-            title = "Общий микс Android";
-            text = "Включите обработку и откройте фильм или музыку. Для оптического выхода попробуйте режим PCM.";
+            title = "Автоматическое подключение";
+            text = "Если для общего микса нет подходящего эквалайзера, приложение подключится к совместимым плеерам.";
         }
         note.setText(text);
         for (Tile tile : tiles) tile.update();
@@ -220,7 +222,7 @@ final class Dashboard extends ViewGroup {
         label(c, "← →", 260, 678, 21, WHITE, MEDIUM);
         label(c, "Изменить", 313, 678, 17, DIM, REGULAR);
         label(c, "OK", 455, 678, 18, WHITE, MEDIUM);
-        label(c, tiles[GAIN].isFocused() ? "Сравнить" : "Выбрать", 492, 678, 17, DIM, REGULAR);
+        label(c, tiles[GAIN].isFocused() ? "Вкл / выкл" : "Выбрать", 492, 678, 17, DIM, REGULAR);
         if (state.running) right(c, "Служба активна", 1214, 678, 17, DIM);
     }
 
@@ -264,7 +266,7 @@ final class Dashboard extends ViewGroup {
             switch (index) {
                 case POWER: value = state.running ? "Вкл" : "Выкл"; break;
                 case GAIN: value = "+" + gain + " дБ"; break;
-                case MODE: value = players ? "Плееры" : "Общий микс"; break;
+                case MODE: value = players ? "Плееры" : "Авто"; break;
                 default: value = "";
             }
             setContentDescription(name() + " " + value);

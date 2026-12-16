@@ -45,7 +45,8 @@ public final class BassService extends Service {
     private static final int NOTIFICATION_ID = 1;
     private static final int MAX_SESSIONS = 8;
     private static final Pattern PACKAGE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+");
-    private static final String WAIT = "Запустите воспроизведение в совместимом плеере.";
+    private static final String WAIT = "Заново откройте фильм или музыку в совместимом плеере.";
+    private static final String AUTO_WAIT = "Общий микс оставлен без изменений. Заново откройте фильм или музыку в совместимом плеере.";
 
     public enum Status { OFF, STARTING, WAITING, ACTIVE, ERROR }
 
@@ -61,7 +62,7 @@ public final class BassService extends Service {
 
     public static final class State {
         public final Status status;
-        public final boolean running, active, players;
+        public final boolean running, active, players, direct;
         public final int gainDb, sessions;
         public final float effectiveGainDb;
         public final String mode, detail;
@@ -71,6 +72,7 @@ public final class BassService extends Service {
             this.running = status != Status.OFF && status != Status.ERROR;
             this.active = status == Status.ACTIVE;
             this.players = config != null && config.players;
+            this.direct = status == Status.WAITING || count > 0;
             this.gainDb = config == null ? 0 : config.gain;
             this.detail = detail;
             this.sessions = count;
@@ -190,7 +192,9 @@ public final class BassService extends Service {
                 outputs = outputIds();
                 audio.registerAudioDeviceCallback(devices, main);
             }
-            listenForPlayers(next.players);
+            // Register before probing the mix, so an OPEN arriving during the
+            // probe is queued on the same worker and cannot be missed.
+            listenForPlayers(true);
         } catch (RuntimeException e) {
             Log.e(TAG, "Service setup failed", e);
             finish(new State(Status.ERROR, next, "Не удалось запустить обработку звука.", null, 0));
@@ -344,18 +348,28 @@ public final class BassService extends Service {
         Config next = requested;
         // Consume the latest slider position without postponing earlier player open/close events.
         if (next == null || next == applied) return;
-        if (applied != null && next.players != applied.players) releaseAll();
+        if (applied == null || next.players != applied.players) {
+            // Keep live player IDs across mode changes. Their OPEN event may
+            // never be repeated until the current track has finished.
+            if (sessions.containsKey(0)) releaseAll();
+            if (!next.players && sessions.isEmpty()) sessions.put(0, new Session(""));
+        }
         applied = next;
-        if (!next.players && sessions.isEmpty()) sessions.put(0, new Session(""));
         update(false);
     };
 
     private final Runnable reconnect = () -> {
-        if (requested != null && !sessions.isEmpty()) update(true);
+        if (requested == null || applied == null) return;
+        if (!sessions.isEmpty()) update(true);
+        else if (!applied.players) {
+            sessions.put(0, new Session(""));
+            update(false);
+        }
     };
 
     private void playerEvent(int id, String owner, boolean open) {
-        if (requested == null || applied == null || !applied.players) return;
+        // There is either one mix effect or a set of player effects, never both.
+        if (requested == null || applied == null || sessions.containsKey(0)) return;
         Session existing = sessions.get(id);
         if (open) {
             if (existing != null || sessions.size() >= MAX_SESSIONS) return;
@@ -388,10 +402,13 @@ public final class BassService extends Service {
                 session.engine.close();
                 session.engine = new BassEngine();
             }
-            String failure = apply(entry.getKey(), session);
+            int id = entry.getKey();
+            String failure = apply(id, session);
             if (failure != null) {
                 it.remove();
-                error = failure;
+                // The mix is optional. Keep listening for direct player
+                // sessions even on Android 8 and devices without static EQ.
+                if (id != 0) error = failure;
             }
         }
         report(error);
@@ -419,12 +436,13 @@ public final class BassService extends Service {
         Config config = applied;
         State state;
         if (sessions.isEmpty()) {
-            state = new State(config.players ? Status.WAITING : Status.ERROR, config,
-                    error == null ? WAIT : error, null, 0);
+            state = new State(Status.WAITING, config,
+                    error == null ? (config.players ? WAIT : AUTO_WAIT) : error, null, 0);
         } else {
             worker.postDelayed(healthCheck, 5000);
             BassEngine.Result result = sessions.values().iterator().next().result;
-            state = new State(Status.ACTIVE, config, result.detail, result, sessions.size());
+            int players = sessions.containsKey(0) ? 0 : sessions.size();
+            state = new State(Status.ACTIVE, config, result.detail, result, players);
         }
         main.post(() -> {
             if (config != requested || request != latestRequest) return;
@@ -433,8 +451,8 @@ public final class BassService extends Service {
                 return;
             }
             try {
-                foreground(!state.active ? "Ожидание плеера" : state.players
-                        ? "Подключено сеансов: " + state.sessions : "Эффект подключён к общему миксу");
+                foreground(!state.active ? "Ожидание плеера" : state.direct
+                        ? "Подключено сеансов — " + state.sessions : "Эффект подключён к общему миксу");
             } catch (RuntimeException e) {
                 Log.e(TAG, "Cannot maintain foreground service", e);
                 finish(new State(Status.ERROR, config, "Служба остановлена системой.", null, 0));

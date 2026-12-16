@@ -10,7 +10,7 @@ import android.util.Log;
 
 /**
  * One instance per audio session, confined to the service's worker thread.
- * Session zero is a deprecated best-effort route. Successful readback proves that
+ * Session zero is reserved for static PreEQ or PostEQ. Successful readback proves that
  * Android accepted the effect settings, not that a particular player uses this mix.
  */
 public final class BassEngine implements AutoCloseable {
@@ -43,27 +43,25 @@ public final class BassEngine implements AutoCloseable {
         if (session != sessionId) close();
         session = sessionId;
         BassCurve target = new BassCurve(gainDb);
-        try {
-            if (Build.VERSION.SDK_INT >= 28 && !(driver instanceof GraphicEq)) {
-                try {
-                    if (driver == null) driver = new StaticEq(sessionId);
-                    return driver.apply(target);
-                } catch (BusyException busy) {
-                    throw busy;
-                } catch (RuntimeException failure) {
-                    Log.w(TAG, "DynamicsProcessing unavailable, trying Equalizer", failure);
-                    release();
+        EqPath path = driver == null ? EqPath.first(Build.VERSION.SDK_INT, sessionId) : driver.path;
+        while (path != EqPath.NONE) {
+            try {
+                if (driver == null) {
+                    if (path == EqPath.GRAPHIC) driver = new GraphicEq(sessionId);
+                    else if (Build.VERSION.SDK_INT >= 28) driver = new StaticEq(sessionId, path);
+                    else break;
                 }
+                return driver.apply(target);
+            } catch (BusyException busy) {
+                return stop("Звуковым эффектом управляет другое приложение");
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "Unavailable EQ path: " + path, failure);
+                release();
+                path = path.next(sessionId);
             }
-            if (driver == null) driver = new GraphicEq(sessionId);
-            return driver.apply(target);
-        } catch (BusyException busy) {
-            return stop("Звуковым эффектом управляет другое приложение");
-        } catch (RuntimeException failure) {
-            Log.w(TAG, "Audio effect unavailable", failure);
-            return stop(sessionId == 0 ? "Телевизор не разрешил обработку общего звука"
-                    : "Обработка аудиосессии недоступна");
         }
+        return stop(sessionId == 0 ? "Для этого выхода нужен сеанс плеера"
+                : "Обработка аудиосеанса недоступна");
     }
 
     public boolean isActive() {
@@ -99,9 +97,13 @@ public final class BassEngine implements AutoCloseable {
 
     private abstract static class Driver<T extends AudioEffect> {
         final T effect;
+        final EqPath path;
         private BassCurve current;
 
-        Driver(T effect) { this.effect = effect; }
+        Driver(T effect, EqPath path) {
+            this.effect = effect;
+            this.path = path;
+        }
 
         void prepare() {}
         abstract void write(BassCurve to);
@@ -168,43 +170,51 @@ public final class BassEngine implements AutoCloseable {
 
     @RequiresApi(28)
     private static final class StaticEq extends Driver<DynamicsProcessing> {
-        StaticEq(int session) {
-            super(new DynamicsProcessing(PRIORITY, session, configuration()));
+        private final boolean post;
+
+        StaticEq(int session, EqPath path) {
+            super(new DynamicsProcessing(PRIORITY, session, configuration(path == EqPath.POST)), path);
+            this.post = path == EqPath.POST;
         }
 
-        private static DynamicsProcessing.Config configuration() {
+        private static DynamicsProcessing.Config configuration(boolean post) {
             DynamicsProcessing.Eq eq = new DynamicsProcessing.Eq(true, true, BassCurve.BANDS);
             for (int i = 0; i < BassCurve.BANDS; i++) {
                 eq.setBand(i, new DynamicsProcessing.EqBand(true, BassCurve.edge(i), 0f));
             }
             // Only the EQ stage is present. The platform adapts the two identical
             // channel templates to the session's actual channel count.
-            return new DynamicsProcessing.Config.Builder(
+            DynamicsProcessing.Config.Builder builder = new DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2,
-                    true, BassCurve.BANDS, false, 0, false, 0, false)
+                    !post, post ? 0 : BassCurve.BANDS, false, 0,
+                    post, post ? BassCurve.BANDS : 0, false)
+                    // The default 10 ms window cannot resolve the low bands at 48 kHz.
                     .setPreferredFrameDuration(32f)
-                    .setInputGainAllChannelsTo(BassCurve.INPUT_DB)
-                    .setPreEqAllChannelsTo(eq)
-                    .build();
+                    .setInputGainAllChannelsTo(BassCurve.INPUT_DB);
+            if (post) builder.setPostEqAllChannelsTo(eq);
+            else builder.setPreEqAllChannelsTo(eq);
+            return builder.build();
         }
 
         @Override void write(BassCurve to) {
             for (int i = 1; i < BassCurve.BANDS - 1; i++) {
-                effect.setPreEqBandAllChannelsTo(i, new DynamicsProcessing.EqBand(
-                        true, BassCurve.edge(i), to.boost(i)));
+                DynamicsProcessing.EqBand band = new DynamicsProcessing.EqBand(
+                        true, BassCurve.edge(i), to.boost(i));
+                if (post) effect.setPostEqBandAllChannelsTo(i, band);
+                else effect.setPreEqBandAllChannelsTo(i, band);
             }
         }
 
         @Override Result verify(BassCurve target) {
             DynamicsProcessing.Config config = effect.getConfig();
             int channels = effect.getChannelCount();
-            // Fall back to the graphic EQ if a device forces any other stage on.
-            if (channels <= 0 || !config.isPreEqInUse() || config.isMbcInUse()
-                    || config.isPostEqInUse() || config.isLimiterInUse()) {
+            if (channels <= 0 || config.isPreEqInUse() == post || config.isMbcInUse()
+                    || config.isPostEqInUse() != post || config.isLimiterInUse()) {
                 throw new IllegalStateException("Static EQ configuration unavailable");
             }
             for (int ch = 0; ch < channels; ch++) {
-                DynamicsProcessing.Eq eq = config.getPreEqByChannelIndex(ch);
+                DynamicsProcessing.Eq eq = post ? config.getPostEqByChannelIndex(ch)
+                        : config.getPreEqByChannelIndex(ch);
                 if (!eq.isInUse() || !eq.isEnabled() || eq.getBandCount() != BassCurve.BANDS
                         || !near(config.getInputGainByChannelIndex(ch), BassCurve.INPUT_DB)) {
                     throw new IllegalStateException("Unconfirmed EQ channel");
@@ -217,7 +227,7 @@ public final class BassEngine implements AutoCloseable {
                     }
                 }
             }
-            return new Result("StaticEq", "Фиксированное усиление", target.gainDb);
+            return new Result(post ? "PostEQ" : "PreEQ", "Фиксированное усиление", target.gainDb);
         }
 
         private static boolean near(float measured, float expected) {
@@ -231,7 +241,7 @@ public final class BassEngine implements AutoCloseable {
         private short maxMb;
         private short[] levels;
 
-        GraphicEq(int session) { super(new Equalizer(PRIORITY, session)); }
+        GraphicEq(int session) { super(new Equalizer(PRIORITY, session), EqPath.GRAPHIC); }
 
         @Override void prepare() {
             short count = effect.getNumberOfBands();
