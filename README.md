@@ -2,14 +2,14 @@
 
 Управление басом на Android TV и Google TV с пульта. Приложение меняет баланс частот при воспроизведении через совместимый звуковой тракт Android и продолжает работать в фоне. Поддерживается Android TV 8.0 и новее.
 
-**[Скачать подписанный APK](https://github.com/cologneprince/SubtoneTV/releases/latest/download/SubtoneTV.apk)** · [Релизы и контрольные суммы](https://github.com/cologneprince/SubtoneTV/releases) · [Сообщить о проблеме](https://github.com/cologneprince/SubtoneTV/issues)
+**Код Downloader — `1382477`** · [Проверить адрес](https://aftv.news/1382477+) · **[Скачать подписанный APK](https://github.com/cologneprince/SubtoneTV/releases/latest/download/SubtoneTV.apk)** · [Релизы и контрольные суммы](https://github.com/cologneprince/SubtoneTV/releases)
 
 ![Главный экран Subtone TV с активным профилем «Кино»](docs/dashboard.png)
 
 ## Установка через Downloader
 
 1. Установите [Downloader by AFTVnews](https://play.google.com/store/apps/details?id=com.esaba.downloader) на телевизоре.
-2. Вставьте в поле ввода адрес последнего релиза. Его можно отправить с клавиатуры телефонного пульта.
+2. Введите **`1382477`** и нажмите **Go**. Дождитесь перехода на GitHub и загрузки APK. Если код недоступен, вставьте прямой адрес последнего релиза с клавиатуры телефонного пульта.
 
    ```text
    https://github.com/cologneprince/SubtoneTV/releases/latest/download/SubtoneTV.apk
